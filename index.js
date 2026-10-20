@@ -113,10 +113,14 @@ function makeSynchronous(function_) {
 		return cache;
 	}
 
+	// Reuse one semaphore for every call, as allocating a `SharedArrayBuffer` costs more than the rest of the call. Calls cannot overlap, as the caller is blocked until the worker signals it.
+	const semaphore = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+
 	return (...arguments_) => {
 		const {worker, mainThreadPort} = createWorker();
-		const semaphore = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 
+		// Reset first, as a previous call may have left it set.
+		Atomics.store(semaphore, 0, 0);
 		worker.postMessage({arguments_, semaphore});
 		Atomics.wait(semaphore, 0, 0);
 
