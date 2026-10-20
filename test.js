@@ -175,6 +175,19 @@ for (const {type, makeSynchronous, file} of [
 		);
 	});
 
+	test(`[${type}] preserves a thrown DOMException's name and message`, () => {
+		// `v8.serialize` drops both on a `DOMException`, so the subprocess must carry them separately.
+		assert.throws(
+			() => {
+				makeSynchronous('async () => { throw new DOMException("the message", "AbortError"); }')();
+			},
+			{
+				name: 'AbortError',
+				message: 'the message',
+			},
+		);
+	});
+
 	test(`[${type}] rethrows a non-error thrown object as is`, () => {
 		assert.throws(
 			() => {

@@ -73,11 +73,11 @@ export default function makeSynchronous(function_) {
 				send({ok: true, result});
 			} catch (error) {
 				try {
-					// Serialization flattens a custom error subclass to a plain \`Error\`, so carry the name explicitly.
-					send({ok: false, error, errorName: error?.name});
+					// Serialization flattens a custom error subclass to a plain \`Error\` and drops the name and message of some built-in errors (for example \`DOMException\`), so carry both explicitly.
+					send({ok: false, error, errorName: error?.name, errorMessage: error?.message});
 				} catch (sendError) {
 					// The thrown value cannot be cloned (for example a symbol), so send the clone error instead.
-					send({ok: false, error: sendError, errorName: sendError?.name});
+					send({ok: false, error: sendError, errorName: sendError?.name, errorMessage: sendError?.message});
 				}
 			}
 		`;
@@ -122,12 +122,16 @@ export default function makeSynchronous(function_) {
 		}
 
 		const payload = stdout.slice(payloadStart + subsume.prefix.length, payloadEnd);
-		const {ok, error, result, errorName} = v8.deserialize(Buffer.from(payload, 'base64'));
+		const {ok, error, result, errorName, errorMessage} = v8.deserialize(Buffer.from(payload, 'base64'));
 
 		if (!ok) {
-			// Restore the name that serialization dropped.
+			// Restore the name and message that serialization dropped. Only assign when they differ, as an error can have a getter-only `name`.
 			if (typeof errorName === 'string' && error instanceof Error && error.name !== errorName) {
 				error.name = errorName;
+			}
+
+			if (typeof errorMessage === 'string' && error instanceof Error && error.message !== errorMessage) {
+				error.message = errorMessage;
 			}
 
 			throw error;

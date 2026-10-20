@@ -19,7 +19,7 @@
 	},
 	"sideEffects": false,
 	"engines": {
-		"node": ">=22"
+		"node": "^22.20.0 || >=24.3.0"
 	},
 	"scripts": {
 		"test": "xo && node --test && tsd"
