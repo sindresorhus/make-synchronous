@@ -259,7 +259,7 @@ for (const {type, makeSynchronous, file} of [
 }
 
 test('[childprocess] resolves its own dependencies regardless of cwd', () => {
-	// The child must load `subsume` from this package, not from the cwd (which may not have it, for example under pnpm).
+	// The child must not resolve anything from the cwd (which may not have this package's dependencies, for example under pnpm).
 	const {stdout} = runScript('subprocess.js', `
 		console.log(makeSynchronous(async () => 42)());
 	`, {cwd: os.tmpdir()});
@@ -429,6 +429,20 @@ test('[childprocess] tolerates output that looks like a subsume delimiter', () =
 	`);
 
 	assert.equal(stdout, `@@[${'x'.repeat(32)}]@@\nRESULT=result\n`);
+});
+
+test('[childprocess] replays the function output byte for byte', () => {
+	// The child's streams are read as bytes, so output that is not valid UTF-8 must not be decoded and replaced with U+FFFD.
+	const {stdout, stderr} = runScript('subprocess.js', `
+		makeSynchronous(async () => {
+			process.stdout.write(Buffer.from([0xFF, 0xFE, 0x00, 0x41]));
+			process.stderr.write(Buffer.from([0x80, 0x81]));
+			return 'done';
+		})();
+	`, {encoding: undefined});
+
+	assert.deepEqual([...stdout], [0xFF, 0xFE, 0x00, 0x41]);
+	assert.deepEqual([...stderr], [0x80, 0x81]);
 });
 
 test('[childprocess] replays function output written after the result', () => {

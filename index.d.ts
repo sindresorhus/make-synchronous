@@ -11,7 +11,7 @@ The function is executed in a worker or subprocess, so you cannot access variabl
 
 Uses [`MessagePort#postMessage()`](https://nodejs.org/api/worker_threads.html#portpostmessagevalue-transferlist) or the V8 serialization API to transfer arguments, return values, and errors between the worker or subprocess and the current process. Most values are supported, except functions and symbols.
 
-Values are transferred using the structured clone algorithm, so host objects (for example `URL`) and non-cloneable values throw an error rather than being transferred. Custom error classes are flattened to plain errors on the way back, though their `name` is preserved. In the subprocess variant, the result is sent base64-encoded over stdout together with the function's own output, which limits the result to about 400 MB.
+Values are transferred using the structured clone algorithm, so host objects (for example `URL`) and non-cloneable values throw an error rather than being transferred. Custom error classes are flattened to plain errors on the way back, though their `name` is preserved. In the subprocess variant, the result is sent over the child's stdout together with the function's own output, which limits the two together to about 1 GB.
 
 @example
 ```

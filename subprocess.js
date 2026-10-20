@@ -4,11 +4,8 @@ import v8 from 'node:v8';
 import process from 'node:process';
 import Subsume from 'subsume';
 
-// Larger than the maximum string length, so that limit, not this one, caps the base64-encoded result.
+// Caps the child's stdout, which carries both the function's own output and the result.
 const MAX_BUFFER_BYTES = 1024 * 1024 * 1024;
-
-// Resolve from this package, as the child resolves bare specifiers from the current working directory, which may not have `subsume` (for example under pnpm).
-const subsumeUrl = import.meta.resolve('subsume');
 
 export default function makeSynchronous(function_) {
 	return (...arguments_) => {
@@ -20,9 +17,10 @@ export default function makeSynchronous(function_) {
 
 		const input = `
 			import v8 from 'node:v8';
-			import Subsume from ${JSON.stringify(subsumeUrl)};
 
-			const subsume = new Subsume('${subsume.id}');
+			// The delimiters are random, so the function's own output cannot be mistaken for the result.
+			const prefix = Buffer.from(${JSON.stringify(subsume.prefix)});
+			const postfix = Buffer.from(${JSON.stringify(subsume.postfix)});
 
 			// Gate through \`structuredClone\` so host objects are rejected, as in the parent. Its \`DOMException\` loses its message in \`v8.serialize\`, so rethrow it as a plain \`Error\`.
 			const clone = value => {
@@ -33,10 +31,12 @@ export default function makeSynchronous(function_) {
 				}
 			};
 
+			// Write the result as raw bytes, so the function's binary output cannot corrupt it and the result is not inflated by encoding. Exit once it is flushed, so a handle left open by the function cannot hang the parent in \`spawnSync\`. Drain stderr first, so its pending output is not dropped.
 			const send = value => {
-				const serialized = v8.serialize(clone(value)).toString('base64');
-				// Exit once the result is flushed, so a handle left open by the function cannot hang the parent in \`spawnSync\`. Drain stderr first, so its pending output is not dropped.
-				process.stdout.write(subsume.compose(serialized), () => {
+				const payload = v8.serialize(clone(value));
+				process.stdout.write(prefix);
+				process.stdout.write(payload);
+				process.stdout.write(postfix, () => {
 					process.stderr.write('', () => {
 						process.exit(0);
 					});
@@ -90,9 +90,9 @@ export default function makeSynchronous(function_) {
 			.filter(option => !/^--(?:inspect|debug)/v.test(option))
 			.join(' ');
 
+		// The default encoding is `buffer`, which keeps the function's output byte-accurate.
 		const {error: subprocessError, status, signal, stdout, stderr} = childProcess.spawnSync(process.execPath, ['--input-type=module', '-'], {
 			input,
-			encoding: 'utf8',
 			maxBuffer: MAX_BUFFER_BYTES,
 			env,
 		});
@@ -102,15 +102,17 @@ export default function makeSynchronous(function_) {
 		}
 
 		// Find the payload by this call's delimiters instead of using subsume's parser, as the function's output could look like a delimiter and fail the parser. The delimiters are random, so a second payload can only mean the child sent twice.
-		const payloadStart = stdout.indexOf(subsume.prefix);
-		const payloadEnd = payloadStart === -1 ? -1 : stdout.indexOf(subsume.postfix, payloadStart + subsume.prefix.length);
+		const prefix = Buffer.from(subsume.prefix);
+		const postfix = Buffer.from(subsume.postfix);
+		const payloadStart = stdout.indexOf(prefix);
+		const payloadEnd = payloadStart === -1 ? -1 : stdout.indexOf(postfix, payloadStart + prefix.length);
 		const hasPayload = payloadStart !== -1
 			&& payloadEnd !== -1
-			&& !stdout.includes(subsume.prefix, payloadEnd);
+			&& !stdout.includes(prefix, payloadEnd);
 
 		// Replay the function's output, including anything written after the payload, so it is not dropped.
 		const rest = hasPayload
-			? stdout.slice(0, payloadStart) + stdout.slice(payloadEnd + subsume.postfix.length)
+			? Buffer.concat([stdout.subarray(0, payloadStart), stdout.subarray(payloadEnd + postfix.length)])
 			: stdout;
 
 		process.stdout.write(rest);
@@ -121,8 +123,8 @@ export default function makeSynchronous(function_) {
 			throw new Error(`The subprocess failed to return a result (exit status: ${status}, signal: ${signal}). See the subprocess output above for details.`);
 		}
 
-		const payload = stdout.slice(payloadStart + subsume.prefix.length, payloadEnd);
-		const {ok, error, result, errorName, errorMessage} = v8.deserialize(Buffer.from(payload, 'base64'));
+		const payload = stdout.subarray(payloadStart + prefix.length, payloadEnd);
+		const {ok, error, result, errorName, errorMessage} = v8.deserialize(payload);
 
 		if (!ok) {
 			// Restore the name and message that serialization dropped. Only assign when they differ, as an error can have a getter-only `name`.
