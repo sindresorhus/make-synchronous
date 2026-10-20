@@ -100,6 +100,13 @@ function makeSynchronous(function_) {
 			// An unhandled error in the worker must not crash the main process.
 			worker.on('error', reportBackgroundError);
 
+			// A worker that ended must not be reused, as posting to it never releases the semaphore, which would block the main thread forever on the next call. A worker that ends during a call cannot be detected, as the blocked main thread cannot handle this event.
+			worker.on('exit', () => {
+				if (cache?.worker === worker) {
+					cache = undefined;
+				}
+			});
+
 			cache = {worker, mainThreadPort};
 		}
 

@@ -367,6 +367,29 @@ test('[worker] recovers when the function closes the result port', () => {
 	assert.match(stdout, /second returned 2/v);
 });
 
+test('[worker] recovers when the function ends the worker', () => {
+	// Closing `parentPort` empties the worker's event loop, so the worker exits after the call. A later call must start a fresh worker instead of posting to the dead one, which would block the main thread forever.
+	const {stdout, status} = runScript('index.js', `
+		const function_ = makeSynchronous(async number => {
+			if (number === 1) {
+				const {parentPort} = await import('node:worker_threads');
+				parentPort.close();
+			}
+
+			return number;
+		});
+
+		console.log('first', function_(1));
+		setTimeout(() => {
+			console.log('second', function_(2));
+		}, 200);
+	`);
+
+	assert.equal(status, 0, 'the main process should not be killed for hanging');
+	assert.match(stdout, /first 1/v);
+	assert.match(stdout, /second 2/v);
+});
+
 test('[worker] does not hang when the function calls process.exit', () => {
 	// Exiting the worker would leave the main thread blocked forever. This also applies to a string source that exits while it is compiled.
 	const {stdout} = runScript('index.js', `
