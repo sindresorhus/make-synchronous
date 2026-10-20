@@ -232,6 +232,20 @@ for (const {type, makeSynchronous, file} of [
 		assert.equal(makeSynchronous('async method() { return 43; }')(), 43);
 	});
 
+	test(`[${type}] supports a nested make-synchronous call`, () => {
+		// A library that uses make-synchronous itself must keep working inside a make-synchronous function.
+		const {stdout} = runScript(file, `
+			const nested = makeSynchronous(async () => {
+				const {default: makeSynchronousNested} = await import(${JSON.stringify(new URL(file, import.meta.url).href)});
+				return makeSynchronousNested(async () => 42)();
+			});
+
+			console.log('NESTED=' + nested());
+		`);
+
+		assert.match(stdout, /NESTED=42/v);
+	});
+
 	test(`[${type}] rejects a returned function`, () => {
 		assert.throws(
 			() => {

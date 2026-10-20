@@ -7,10 +7,6 @@ import {
 	Worker,
 } from 'node:worker_threads';
 
-// Not using `isMainThread` so it can be used in another worker.
-const WORKER_MARK = 'is-make-synchronous-worker';
-const IS_WORKER = workerData?.[WORKER_MARK];
-
 // A thrown value is not always an error, so it cannot be formatted with a template literal, which throws for a symbol. `customInspect` is off, so a thrown value cannot run its own code while it is reported. Either would escape the `uncaughtException` handler and stop the worker.
 function reportBackgroundError(error) {
 	process.stderr.write(`${inspect(error, {customInspect: false})}\n`);
@@ -84,7 +80,7 @@ function makeSynchronous(function_) {
 			// The `eval` must stay in this generated module, so the function's dynamic `import()` resolves from the current working directory instead of from this package.
 			const source = JSON.stringify(String(function_));
 			const code = `
-				import setupWorker from ${JSON.stringify(import.meta.url)};
+				import {setupWorker} from ${JSON.stringify(import.meta.url)};
 
 				setupWorker(() => {
 					try {
@@ -103,10 +99,7 @@ function makeSynchronous(function_) {
 
 			const worker = new Worker(code, {
 				eval: true,
-				workerData: {
-					workerPort,
-					[WORKER_MARK]: true,
-				},
+				workerData: {workerPort},
 				transferList: [workerPort],
 			});
 			worker.unref();
@@ -168,4 +161,6 @@ function makeSynchronous(function_) {
 	};
 }
 
-export default IS_WORKER ? setupWorker : makeSynchronous;
+// The generated worker module uses the named export to set itself up. The default export is always the wrapper, so a library that uses make-synchronous keeps working inside a make-synchronous function.
+export {setupWorker};
+export default makeSynchronous;
