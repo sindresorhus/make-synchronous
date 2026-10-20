@@ -36,20 +36,34 @@ function setupWorker(compileFunction) {
 	process.on('unhandledRejection', reportBackgroundError);
 	process.on('uncaughtException', reportBackgroundError);
 
-	parentPort.on('message', async ({arguments_, semaphore}) => {
+	parentPort.on('message', async ({arguments_, semaphore, callId}) => {
 		try {
 			if (compileError) {
 				throw compileError;
 			}
 
-			workerPort.postMessage({ok: true, result: await function_(...arguments_)});
+			workerPort.postMessage({
+				callId,
+				ok: true,
+				result: await function_(...arguments_),
+			});
 		} catch (error) {
 			try {
 				// Serialization flattens a custom error subclass to a plain `Error`, so carry the name explicitly.
-				workerPort.postMessage({ok: false, error, errorName: error?.name});
+				workerPort.postMessage({
+					callId,
+					ok: false,
+					error,
+					errorName: error?.name,
+				});
 			} catch (transferError) {
 				// The thrown value cannot be cloned (for example a symbol), so send the clone error instead.
-				workerPort.postMessage({ok: false, error: transferError, errorName: transferError?.name});
+				workerPort.postMessage({
+					callId,
+					ok: false,
+					error: transferError,
+					errorName: transferError?.name,
+				});
 			}
 		} finally {
 			Atomics.store(semaphore, 0, 1);
@@ -115,16 +129,22 @@ function makeSynchronous(function_) {
 
 	// Reuse one semaphore for every call, as allocating a `SharedArrayBuffer` costs more than the rest of the call. Calls cannot overlap, as the caller is blocked until the worker signals it.
 	const semaphore = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+	let callCount = 0;
 
 	return (...arguments_) => {
 		const {worker, mainThreadPort} = createWorker();
+		// Tag the call, so a message the function posts on the result port itself cannot be mistaken for the result of this call or a later one.
+		const callId = ++callCount;
 
 		// Reset first, as a previous call may have left it set.
 		Atomics.store(semaphore, 0, 0);
-		worker.postMessage({arguments_, semaphore});
+		worker.postMessage({arguments_, semaphore, callId});
 		Atomics.wait(semaphore, 0, 0);
 
-		const received = receiveMessageOnPort(mainThreadPort);
+		let received = receiveMessageOnPort(mainThreadPort);
+		while (received !== undefined && received.message?.callId !== callId) {
+			received = receiveMessageOnPort(mainThreadPort);
+		}
 
 		if (received === undefined) {
 			// The worker closed the port without sending a result. Discard it, so the next call starts a fresh worker.

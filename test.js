@@ -397,6 +397,29 @@ test('[worker] recovers when the function ends the worker', () => {
 	assert.match(stdout, /second 2/v);
 });
 
+test('[worker] discards a message the function posts on the result port', () => {
+	// The function can reach the result port. A message it posts there must not be returned as this call's result or shift the result of a later call.
+	const {stdout, status} = runScript('index.js', `
+		const function_ = makeSynchronous(async number => {
+			if (number === 1) {
+				const {workerData} = await import('node:worker_threads');
+				workerData.workerPort.postMessage('extra');
+			}
+
+			return number * 10;
+		});
+
+		console.log('first', function_(1));
+		console.log('second', function_(2));
+		console.log('third', function_(3));
+	`);
+
+	assert.equal(status, 0);
+	assert.match(stdout, /first 10/v);
+	assert.match(stdout, /second 20/v);
+	assert.match(stdout, /third 30/v);
+});
+
 test('[worker] does not hang when the function calls process.exit', () => {
 	// Exiting the worker would leave the main thread blocked forever. This also applies to a string source that exits while it is compiled.
 	const {stdout} = runScript('index.js', `
