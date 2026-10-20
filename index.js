@@ -1,4 +1,5 @@
 import process from 'node:process';
+import {inspect} from 'node:util';
 import {
 	workerData,
 	receiveMessageOnPort,
@@ -10,8 +11,9 @@ import {
 const WORKER_MARK = 'is-make-synchronous-worker';
 const IS_WORKER = workerData?.[WORKER_MARK];
 
+// `inspect` never throws, which matters as a throw here escapes the `uncaughtException` handler and stops the worker.
 function reportBackgroundError(error) {
-	process.stderr.write(`${error?.stack ?? error}\n`);
+	process.stderr.write(`${inspect(error)}\n`);
 }
 
 function setupWorker(compileFunction) {

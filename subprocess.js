@@ -17,6 +17,7 @@ export default function makeSynchronous(function_) {
 
 		const input = `
 			import v8 from 'node:v8';
+			import {inspect} from 'node:util';
 
 			// The delimiters are random, so the function's own output cannot be mistaken for the result.
 			const prefix = Buffer.from(${JSON.stringify(subsume.prefix)});
@@ -43,9 +44,9 @@ export default function makeSynchronous(function_) {
 				});
 			};
 
-			// A leftover rejection or throwing timer must not kill the child before the result is flushed.
+			// A leftover rejection or throwing timer must not kill the child before the result is flushed. \`inspect\` never throws, which matters as a throw here escapes the \`uncaughtException\` handler and kills the child.
 			const reportBackgroundError = error => {
-				process.stderr.write(\`\${error?.stack ?? error}\\n\`);
+				process.stderr.write(\`\${inspect(error)}\\n\`);
 			};
 
 			process.on('unhandledRejection', reportBackgroundError);

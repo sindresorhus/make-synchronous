@@ -252,6 +252,28 @@ for (const {type, makeSynchronous, file} of [
 		);
 	});
 
+	test(`[${type}] reports a background throw of a non-error value`, () => {
+		// The background error reporter must not throw itself, as a throw inside an `uncaughtException` handler kills the child or worker, which loses the call.
+		const {stdout, stderr, status} = runScript(file, `
+			const function_ = makeSynchronous(async () => {
+				await new Promise(resolve => {
+					setTimeout(() => {
+						throw Symbol('boom');
+					}, 10);
+					setTimeout(resolve, 50);
+				});
+
+				return 'done';
+			});
+
+			console.log('RESULT=' + function_());
+		`);
+
+		assert.equal(status, 0, 'the main process should not crash');
+		assert.match(stdout, /RESULT=done/v);
+		assert.match(stderr, /Symbol\(boom\)/v);
+	});
+
 	test(`[${type}] runs multiple times`, () => {
 		const identity = makeSynchronous(value => Promise.resolve(value));
 		assert.deepEqual([identity(0), identity(1)], [0, 1]);
@@ -446,13 +468,13 @@ test('[childprocess] replays the function output byte for byte', () => {
 });
 
 test('[childprocess] replays function output written after the result', () => {
-	// A large result keeps the child alive long enough for the timer output to land after the payload.
+	// A large result keeps the child busy flushing long enough for the timer to fire before the child exits, so its output lands after the payload.
 	const {stdout} = runScript('subprocess.js', String.raw`
 		makeSynchronous(async () => {
 			setTimeout(() => {
 				process.stdout.write('AFTER-THE-RESULT\n');
 			}, 0);
-			return 'x'.repeat(200_000);
+			return 'x'.repeat(2_000_000);
 		})();
 	`);
 
