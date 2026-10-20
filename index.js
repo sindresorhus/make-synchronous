@@ -11,9 +11,9 @@ import {
 const WORKER_MARK = 'is-make-synchronous-worker';
 const IS_WORKER = workerData?.[WORKER_MARK];
 
-// `inspect` never throws, which matters as a throw here escapes the `uncaughtException` handler and stops the worker.
+// A thrown value is not always an error, so it cannot be formatted with a template literal, which throws for a symbol. `customInspect` is off, so a thrown value cannot run its own code while it is reported. Either would escape the `uncaughtException` handler and stop the worker.
 function reportBackgroundError(error) {
-	process.stderr.write(`${inspect(error)}\n`);
+	process.stderr.write(`${inspect(error, {customInspect: false})}\n`);
 }
 
 function setupWorker(compileFunction) {

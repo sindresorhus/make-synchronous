@@ -35,9 +35,9 @@ export default function makeSynchronous(function_) {
 				});
 			};
 
-			// A leftover rejection or throwing timer must not kill the child before the result is flushed. \`inspect\` never throws, which matters as a throw here escapes the \`uncaughtException\` handler and kills the child.
+			// A leftover rejection or throwing timer must not kill the child before the result is flushed. A thrown value is not always an error, so it cannot be formatted with a template literal, which throws for a symbol, and \`customInspect\` is off, so it cannot run its own code while it is reported. Either would escape the \`uncaughtException\` handler and kill the child.
 			const reportBackgroundError = error => {
-				process.stderr.write(\`\${inspect(error)}\\n\`);
+				process.stderr.write(\`\${inspect(error, {customInspect: false})}\\n\`);
 			};
 
 			process.on('unhandledRejection', reportBackgroundError);

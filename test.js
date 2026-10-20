@@ -22,6 +22,22 @@ const runScript = (file, body, {env, ...options} = {}) => childProcess.spawnSync
 	},
 );
 
+// Throw `thrown` from a timer while the function is still running, which is a background error the reporter has to handle.
+const runBackgroundThrow = (file, thrown) => runScript(file, `
+	const function_ = makeSynchronous(async () => {
+		await new Promise(resolve => {
+			setTimeout(() => {
+				throw ${thrown};
+			}, 10);
+			setTimeout(resolve, 50);
+		});
+
+		return 'done';
+	});
+
+	console.log('RESULT=' + function_());
+`);
+
 for (const {type, makeSynchronous, file} of [
 	{type: 'childprocess', makeSynchronous: makeSynchronousByChildprocess, file: 'subprocess.js'},
 	{type: 'worker', makeSynchronous: makeSynchronousByWorker, file: 'index.js'},
@@ -253,25 +269,16 @@ for (const {type, makeSynchronous, file} of [
 	});
 
 	test(`[${type}] reports a background throw of a non-error value`, () => {
-		// The background error reporter must not throw itself, as a throw inside an `uncaughtException` handler kills the child or worker, which loses the call.
-		const {stdout, stderr, status} = runScript(file, `
-			const function_ = makeSynchronous(async () => {
-				await new Promise(resolve => {
-					setTimeout(() => {
-						throw Symbol('boom');
-					}, 10);
-					setTimeout(resolve, 50);
-				});
+		// The background error reporter must not throw itself, as a throw inside an `uncaughtException` handler kills the child or worker, which loses the call. A symbol cannot be formatted with a template literal, and a custom inspect function is user code that can throw.
+		const symbol = runBackgroundThrow(file, 'Symbol("boom")');
+		assert.equal(symbol.status, 0, 'the main process should not crash');
+		assert.match(symbol.stdout, /RESULT=done/v);
+		assert.match(symbol.stderr, /Symbol\(boom\)/v);
 
-				return 'done';
-			});
-
-			console.log('RESULT=' + function_());
-		`);
-
-		assert.equal(status, 0, 'the main process should not crash');
-		assert.match(stdout, /RESULT=done/v);
-		assert.match(stderr, /Symbol\(boom\)/v);
+		const customInspect = runBackgroundThrow(file, '{[Symbol.for("nodejs.util.inspect.custom")]() { throw new Error("inspect boom"); }}');
+		assert.equal(customInspect.status, 0, 'the main process should not crash');
+		assert.match(customInspect.stdout, /RESULT=done/v);
+		assert.match(customInspect.stderr, /nodejs\.util\.inspect\.custom/v);
 	});
 
 	test(`[${type}] runs multiple times`, () => {
