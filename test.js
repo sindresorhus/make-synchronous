@@ -236,19 +236,19 @@ for (const {type, makeSynchronous, file} of [
 	});
 
 	test(`[${type}] rejects host objects instead of silently emptying them`, () => {
-		// A plain `v8.serialize` would turn a `URL` into an empty object. Both directions must reject it, like structured cloning does.
+		// A plain `v8.serialize` would turn a `URL` into an empty object. Both directions must reject it, like structured cloning does, with the same error details as the other variant.
 		assert.throws(
 			() => {
 				makeSynchronous(async () => new URL('https://example.com'))();
 			},
-			{message: /clone/iv},
+			{name: 'DataCloneError', message: /clone/iv},
 		);
 
 		assert.throws(
 			() => {
 				makeSynchronous(async value => value)(new URL('https://example.com'));
 			},
-			{message: /clone/iv},
+			{name: 'DataCloneError', message: /clone/iv},
 		);
 	});
 

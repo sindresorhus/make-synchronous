@@ -23,18 +23,9 @@ export default function makeSynchronous(function_) {
 			const prefix = Buffer.from(${JSON.stringify(subsume.prefix)});
 			const postfix = Buffer.from(${JSON.stringify(subsume.postfix)});
 
-			// Gate through \`structuredClone\` so host objects are rejected, as in the parent. Its \`DOMException\` loses its message in \`v8.serialize\`, so rethrow it as a plain \`Error\`.
-			const clone = value => {
-				try {
-					return structuredClone(value);
-				} catch (error) {
-					throw new Error(error?.message ?? String(error));
-				}
-			};
-
-			// Write the result as raw bytes, so the function's binary output cannot corrupt it and the result is not inflated by encoding. Exit once it is flushed, so a handle left open by the function cannot hang the parent in \`spawnSync\`. Drain stderr first, so its pending output is not dropped.
+			// Write the result as raw bytes, so the function's binary output cannot corrupt it and the result is not inflated by encoding. Gate through \`structuredClone\` so host objects are rejected, as in the parent. Exit once it is flushed, so a handle left open by the function cannot hang the parent in \`spawnSync\`. Drain stderr first, so its pending output is not dropped.
 			const send = value => {
-				const payload = v8.serialize(clone(value));
+				const payload = v8.serialize(structuredClone(value));
 				process.stdout.write(prefix);
 				process.stdout.write(payload);
 				process.stdout.write(postfix, () => {
