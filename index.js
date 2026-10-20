@@ -1,67 +1,120 @@
+import {Buffer} from 'node:buffer';
+import {syncBuiltinESMExports} from 'node:module';
 import process from 'node:process';
-import {inspect} from 'node:util';
 import {
 	workerData,
 	receiveMessageOnPort,
-	parentPort,
 	Worker,
 } from 'node:worker_threads';
+import {
+	compileFunction,
+	installBackgroundErrorHandlers,
+	reportBackgroundError,
+	sendResult,
+	unwrapResult,
+} from './shared.js';
 
-// A thrown value is not always an error, so it cannot be formatted with a template literal, which throws for a symbol. `customInspect` is off, so a thrown value cannot run its own code while it is reported. Either would escape the `uncaughtException` handler and stop the worker.
-function reportBackgroundError(error) {
-	process.stderr.write(`${inspect(error, {customInspect: false})}\n`);
+// Receive messages up to and including the one tagged with `callId`, leaving later messages in the port.
+function receiveCallMessages(port, callId) {
+	const earlierMessages = [];
+	let received = receiveMessageOnPort(port);
+	while (received !== undefined && received.message?.callId !== callId) {
+		earlierMessages.push(received.message);
+		received = receiveMessageOnPort(port);
+	}
+
+	return {callMessage: received?.message, earlierMessages};
 }
 
-function setupWorker(compileFunction) {
-	const {workerPort} = workerData;
-	let function_;
-	let compileError;
+function writeWorkerOutput({streamName, chunks}, acknowledge) {
+	const stream = process[streamName];
+	for (const [index, chunk] of chunks.entries()) {
+		const callback = index === chunks.length - 1 ? acknowledge : undefined;
+		if (stream.write(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength), callback) !== false) {
+			callback?.();
+		}
+	}
+}
+
+function forwardWorkerOutput(outputPort) {
+	outputPort.on('message', ({batchId, ...output}) => {
+		if (batchId === undefined) {
+			return;
+		}
+
+		// This can acknowledge a batch twice. The worker ignores the second one.
+		writeWorkerOutput(output, () => {
+			outputPort.postMessage({batchId});
+		});
+	});
+	outputPort.unref();
+}
+
+function setupWorker(source, evaluate) {
+	const {workerPort, workerOutputPort} = workerData;
+	const scheduleCallback = queueMicrotask;
 
 	// Exiting the worker would block the main thread in `Atomics.wait` forever. It is installed before compiling, so it also covers a string source that exits while it is compiled.
 	process.exit = () => {
 		throw new Error('process.exit() is not allowed inside a make-synchronous function');
 	};
 
-	try {
-		function_ = compileFunction();
-	} catch (error) {
-		compileError = error;
+	let isRunning = false;
+	let outputBatchCount = 0;
+	const pendingWrites = new Map();
+	workerOutputPort.on('message', ({batchId}) => {
+		const callback = pendingWrites.get(batchId);
+		pendingWrites.delete(batchId);
+		callback?.();
+	});
+	workerOutputPort.unref();
+
+	// Keep Node's stream objects for its worker control messages. Wait for the caller's output stream only between calls.
+	for (const streamName of ['stdout', 'stderr']) {
+		const stream = process[streamName];
+		stream._writev = (chunks, callback) => {
+			// Structured cloning shares SharedArrayBuffer data and copies the entire backing buffer of a slice. Snapshot just the visible bytes before acknowledging the write.
+			const outputChunks = chunks.map(({chunk, encoding}) => new Uint8Array(typeof chunk === 'string' ? Buffer.from(chunk, encoding) : chunk));
+
+			const batchId = isRunning ? undefined : ++outputBatchCount;
+			workerOutputPort.postMessage({streamName, chunks: outputChunks, batchId});
+			if (batchId === undefined) {
+				callback();
+			} else {
+				pendingWrites.set(batchId, callback);
+			}
+		};
 	}
 
-	// A leftover rejection or throwing timer must not kill the cached worker, or every later call would block forever.
-	process.on('unhandledRejection', reportBackgroundError);
-	process.on('uncaughtException', reportBackgroundError);
+	syncBuiltinESMExports();
 
-	parentPort.on('message', async ({arguments_, semaphore, callId}) => {
+	let function_;
+
+	installBackgroundErrorHandlers();
+
+	// Use a dedicated channel in both directions, so the function can close Node's default parent port without interrupting calls.
+	workerPort.on('message', async ({arguments_, semaphore, callId}) => {
+		isRunning = true;
 		try {
-			if (compileError) {
-				throw compileError;
+			// The caller is now blocked, so it cannot acknowledge writes that started between calls. Schedule the callbacks so a background throw cannot interrupt this request.
+			for (const callback of pendingWrites.values()) {
+				scheduleCallback(callback);
 			}
 
-			workerPort.postMessage({
-				callId,
-				ok: true,
-				result: await function_(...arguments_),
+			pendingWrites.clear();
+			// Release the streams before the function can write and throw synchronously.
+			await Promise.resolve();
+
+			await sendResult(() => {
+				// Compile on the first request so the call releases its semaphore even if compilation closes the port. Reuse the compiled function on later calls.
+				function_ ??= compileFunction(source, evaluate);
+				return function_(...arguments_);
+			}, response => {
+				workerPort.postMessage({callId, ...response});
 			});
-		} catch (error) {
-			try {
-				// Serialization flattens a custom error subclass to a plain `Error`, so carry the name explicitly.
-				workerPort.postMessage({
-					callId,
-					ok: false,
-					error,
-					errorName: error?.name,
-				});
-			} catch (transferError) {
-				// The thrown value cannot be cloned (for example a symbol), so send the clone error instead.
-				workerPort.postMessage({
-					callId,
-					ok: false,
-					error: transferError,
-					errorName: transferError?.name,
-				});
-			}
 		} finally {
+			isRunning = false;
+			workerOutputPort.postMessage({callId});
 			Atomics.store(semaphore, 0, 1);
 			Atomics.notify(semaphore, 0, 1);
 		}
@@ -72,92 +125,74 @@ function makeSynchronous(function_) {
 	let cache;
 
 	function createWorker() {
-		if (!cache) {
-			const {port1: mainThreadPort, port2: workerPort} = new MessageChannel();
-			mainThreadPort.unref();
+		const {port1: mainThreadPort, port2: workerPort} = new MessageChannel();
+		const {port1: mainThreadOutputPort, port2: workerOutputPort} = new MessageChannel();
+		mainThreadPort.unref();
 
-			// Compile the source at runtime, so invalid source throws instead of failing the worker module load, which would block the main thread forever.
-			// The `eval` must stay in this generated module, so the function's dynamic `import()` resolves from the current working directory instead of from this package.
-			const source = JSON.stringify(String(function_));
-			const code = `
-				import {setupWorker} from ${JSON.stringify(import.meta.url)};
+		// Compile the source at runtime, so invalid source throws instead of failing the worker module load, which would block the main thread forever.
+		// The `eval` must stay in this generated module, so the function's dynamic `import()` resolves from the current working directory instead of from this package.
+		const source = JSON.stringify(String(function_));
+		const code = `
+			import {setupWorker} from ${JSON.stringify(import.meta.url)};
 
-				setupWorker(() => {
-					try {
-						return eval('(' + ${source} + ')');
-					} catch (error) {
-						try {
-							// A method shorthand such as "async foo() {}" is not a valid expression on its own.
-							return Object.values(eval('({' + ${source} + '})'))[0];
-						} catch {
-							// Neither form worked. Report the error from the expression attempt, as it points at the real problem.
-							throw error;
-						}
-					}
-				});
-			`;
+			setupWorker(${source}, code => eval(code));
+		`;
 
-			const worker = new Worker(code, {
-				eval: true,
-				workerData: {workerPort},
-				transferList: [workerPort],
-			});
-			worker.unref();
+		const worker = new Worker(code, {
+			eval: true,
+			workerData: {workerPort, workerOutputPort},
+			transferList: [workerPort, workerOutputPort],
+		});
+		worker.unref();
+		forwardWorkerOutput(mainThreadOutputPort);
 
-			// An unhandled error in the worker must not crash the main process.
-			worker.on('error', reportBackgroundError);
+		// An unhandled error in the worker must not crash the main process.
+		worker.on('error', reportBackgroundError);
 
-			// A worker that ended must not be reused, as posting to it never releases the semaphore, which would block the main thread forever on the next call. A worker that ends during a call cannot be detected, as the blocked main thread cannot handle this event.
-			worker.on('exit', () => {
-				if (cache?.worker === worker) {
-					cache = undefined;
-				}
-			});
+		// A worker that ended must not be reused, as posting to it never releases the semaphore, which would block the main thread forever on the next call. A worker that ends during a call cannot be detected, as the blocked main thread cannot handle this event.
+		worker.on('exit', () => {
+			if (cache?.worker === worker) {
+				cache = undefined;
+			}
+		});
 
-			cache = {worker, mainThreadPort};
-		}
-
-		return cache;
+		return {worker, mainThreadPort, mainThreadOutputPort};
 	}
 
-	// Reuse one semaphore for every call, as allocating a `SharedArrayBuffer` costs more than the rest of the call. Calls cannot overlap, as the caller is blocked until the worker signals it.
-	const semaphore = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 	let callCount = 0;
 
 	return (...arguments_) => {
-		const {worker, mainThreadPort} = createWorker();
+		cache ??= createWorker();
+		const {worker, mainThreadPort, mainThreadOutputPort} = cache;
+		// Each call needs its own semaphore, as argument getters can call this wrapper again while `postMessage` clones them.
+		const semaphore = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 		// Tag the call, so a message the function posts on the result port itself cannot be mistaken for the result of this call or a later one.
 		const callId = ++callCount;
 
-		// Reset first, as a previous call may have left it set.
-		Atomics.store(semaphore, 0, 0);
-		worker.postMessage({arguments_, semaphore, callId});
+		// A new semaphore starts unset, and notifications from other calls cannot release it.
+		mainThreadPort.postMessage({arguments_, semaphore, callId});
 		Atomics.wait(semaphore, 0, 0);
 
-		let received = receiveMessageOnPort(mainThreadPort);
-		while (received !== undefined && received.message?.callId !== callId) {
-			received = receiveMessageOnPort(mainThreadPort);
-		}
+		const {callMessage: response} = receiveCallMessages(mainThreadPort, callId);
 
-		if (received === undefined) {
-			// The worker closed the port without sending a result. Discard it, so the next call starts a fresh worker.
-			worker.terminate();
-			cache = undefined;
-			throw new Error('The make-synchronous worker stopped without returning a result. See the worker output above for details.');
-		}
+		// Collect through this call's marker, leaving later background output for the message listener.
+		const {earlierMessages: output} = receiveCallMessages(mainThreadOutputPort, callId);
 
-		const {ok, error, result, errorName} = received.message;
-
-		if (!ok) {
-			// Restore the name that serialization dropped. Only assign when it differs, as a `DOMException` (for example a clone error) has a getter-only `name`.
-			if (typeof errorName === 'string' && error instanceof Error && error.name !== errorName) {
-				error.name = errorName;
+		try {
+			if (response === undefined) {
+				// The worker closed the port without sending a result. Discard it, so the next call starts a fresh worker.
+				worker.terminate();
+				cache = undefined;
+				throw new Error('The make-synchronous worker stopped without returning a result. See the worker output above for details.');
 			}
 
-			throw error;
+			return unwrapResult(response);
+		} finally {
+			// Replay once the result and worker state are settled, as a caller's stdout or stderr hook can call this wrapper again.
+			for (const message of output) {
+				writeWorkerOutput(message);
+			}
 		}
-
-		return result;
 	};
 }
 

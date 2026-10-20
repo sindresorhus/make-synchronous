@@ -19,7 +19,7 @@
 	},
 	"sideEffects": false,
 	"engines": {
-		"node": "^22.20.0 || >=24.3.0"
+		"node": ">=22"
 	},
 	"scripts": {
 		"test": "xo && node --test && tsd"
@@ -27,7 +27,8 @@
 	"files": [
 		"index.js",
 		"index.d.ts",
-		"subprocess.js"
+		"subprocess.js",
+		"shared.js"
 	],
 	"keywords": [
 		"function",
@@ -43,8 +44,7 @@
 		"worker"
 	],
 	"dependencies": {
-		"subsume": "^4.0.0",
-		"type-fest": "^5.10.0"
+		"type-fest": "^6.0.3"
 	},
 	"devDependencies": {
 		"delay": "^7.0.0",

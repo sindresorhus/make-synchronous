@@ -51,13 +51,17 @@ Subprocess execution is slower, but has the benefit of full process isolation.
 
 Returns a wrapped version of the given async function or a string representation of an async function which executes synchronously. This means no other code will execute (not even async code) until the given async function is done.
 
-The function is executed in a worker or subprocess, so you cannot access variables or imports from outside its scope. Use `await import(…)` to import dependencies inside the function. Those imports resolve from the current working directory. `import.meta` is not available inside the function, as it is compiled outside of a module.
+The function is executed in a worker or subprocess, so you cannot access variables or imports from outside its scope. Use `await import(…)` to import dependencies inside the function. Those imports resolve from the working directory at the time the worker started, or at the time of the call in the subprocess variant. `import.meta` is not available inside the function, as it is compiled outside of a module.
 
-Calling `process.exit()` inside the function throws in the worker variant, as exiting would leave the caller blocked. The worker is reused for later calls, so module state inside the function (for example a cached dynamic import) persists between calls. The subprocess variant starts a fresh process every time.
+In the worker variant, calling `process.exit()` inside the function throws, and the caller can remain blocked if the worker stops unexpectedly during a call. The worker is reused, so module state (for example a cached dynamic import) persists between calls. The subprocess variant starts a fresh process every time.
+
+In the worker variant, `stdout` and `stderr` write callbacks during a call only confirm that the bytes are queued. The output is forwarded before the call returns. Between calls, each stream sends one batch at a time and waits for the caller's stream if its buffer is full. A new call releases any pending writes. A preload that writes to the worker's standard streams before setup can still block later writes.
 
 Uses [`MessagePort#postMessage()`](https://nodejs.org/api/worker_threads.html#portpostmessagevalue-transferlist) or the V8 serialization API to transfer arguments, return values, and errors between the worker or subprocess and the current process. Most values are supported, except functions and symbols.
 
-Values are transferred using the structured clone algorithm, so host objects (for example `URL`) and non-cloneable values throw an error rather than being transferred, and a `Buffer` arrives as a `Uint8Array`. Custom error classes are flattened to plain errors on the way back, though their `name` is preserved. In the subprocess variant, the result is sent over the child's stdout together with the function's own output, which limits the two together to about 1 GB.
+Values are transferred using the structured clone algorithm, so host objects (for example `URL`) and non-cloneable values throw an error rather than being transferred. A `Buffer` arrives as a `Uint8Array`, which the TypeScript signature reflects for direct return values. Custom error classes are flattened to plain errors, but a thrown error keeps its `name`.
+
+The subprocess variant does not support `Blob` and `File`. It throws if one is passed, returned, or thrown directly, but silently transfers a nested one as an empty object. In this variant, the function's output and result have a combined limit of about 1 GB.
 
 ## Related
 
